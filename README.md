@@ -2,12 +2,14 @@
 
 ## Overview
 
-Kubernetes EC2 Automator is a Kubernetes infrastructure operator built with Go and Kubebuilder. It provides two custom resources:
+Kubernetes EC2 Automator is an infrastructure operator built with Go and Kubebuilder that uses Kubernetes as a single control plane for application workloads and AWS EC2 instances management.
+
+Because deploying an application is only the first step. If someone deletes its Kubernetes Deployment or changes how many copies are running, someone has to restore the intended setup. With this operator it can specify the application's container image and how many copies you want. The operator creates the Deployment, reports when the application is available, and automatically recreates a deleted Deployment or restores the requested number of copies. It also reduces manual AWS work by letting create, monitor, and terminate EC2 instances through Kubernetes.
+
+The operator provides two custom resources.
 
 - `EC2Instance` manages the creation, monitoring, and termination of AWS EC2 instances through the AWS SDK for Go.
 - `ManagedWorkload` creates Kubernetes Deployments, monitors workload health, repairs replica drift, and recreates deleted resources.
-
-The project also exposes Prometheus metrics and includes an automated failure-injection suite covering pod deletion, Deployment deletion, and replica drift.
 
 <br>
 
@@ -17,86 +19,70 @@ The project also exposes Prometheus metrics and includes an automated failure-in
 
 ## Infrastructure Architecture
 
+### ManagedWorkload workflow
+
 ```text
-                         Developer
-                             │
-              kubectl apply -f ec2instance.yaml
-                             │
-                             ▼
-                ┌──────────────────────┐
-                │ Kubernetes API Server│
-                │                      │
-                │ • Validate CRD       │
-                │ • Authentication/RBAC│
-                └──────────┬───────────┘
-                           │
-                           ▼
-                      ┌────────┐
-                      │  etcd  │
-                      │        │
-                      │ spec   │
-                      │ status │
-                      └────┬───┘
-                           │
-                     Watch Event
-                           │
-                           ▼
-        ┌──────────────────────────────────┐
-        │      EC2Instance Controller      │
-        │        Go + Kubebuilder          │
-        │                                  │
-        │       Reconciliation Loop        │
-        │                                  │
-        │  1. Read desired state           │
-        │  2. Query actual AWS state       │
-        │  3. Compare states               │
-        │  4. Execute required action      │
-        │  5. Update resource status       │
-        └───────────────┬──────────────────┘
-                        │
-                   AWS SDK for Go
-                        │
-                        ▼
-              ┌─────────────────────┐
-              │      AWS EC2 API    │
-              │                     │
-              │ • RunInstances      │
-              │ • DescribeInstances │
-              │ • TerminateInstances│
-              └──────────┬──────────┘
-                         │
-                         ▼
-                  ┌─────────────┐
-                  │EC2 Instances│
-                  └──────┬──────┘
-                         │
-                   Actual State
-                         │
-                         ▼
-              ┌────────────────────┐
-              │ Status Sync        │
-              │                    │
-              │ instanceId         │
-              │ state              │
-              │ IP / conditions    │
-              └─────────┬──────────┘
-                        │
-                        └──────────────► Kubernetes API
+              kubectl apply -f managedworkload.yaml
+                               │
+                               ▼
+              ┌────────────────────────────────┐
+              │ Kubernetes API Server          │
+              │ Validates and stores the CR    │
+              └────────────────┬───────────────┘
+                               │ ManagedWorkload watch event
+                               ▼
+              ┌────────────────────────────────┐
+              │ ManagedWorkload Controller     │
+              │ Reads image and replica count  │
+              └──────┬─────────────────▲───────┘
+                     │                 │ Deployment watch events
+                     │                 │ and observed replica counts
+                     ▼                 │
+              ┌────────────────────────┴───────┐
+              │ Owned Kubernetes Deployment    │
+              │ Create, recreate, or restore   │
+              │ the declared replica count     │
+              └────────────────┬───────────────┘
+                               │ Kubernetes controllers
+                               ▼
+                       ReplicaSet → Pods
 
-
-        ───────── Supporting Infrastructure ─────────
-
-        Reliability                 Observability
-        • Idempotency               • Prometheus
-        • Finalizers                • Metrics
-        • Retry / Backoff           • Logs
-        • Error Handling            • Health Checks
-
-                       Security
-                    • Kubernetes RBAC
-                    • AWS IAM
-
+              ManagedWorkload Controller
+                ├──► CR status in Kubernetes API
+                │    Phase, replica counts, recovery count and timing
+                └──► Prometheus health and recovery metrics
 ```
+
+### EC2Instance workflow
+
+```text
+                kubectl apply -f ec2instance.yaml
+                               │
+                               ▼
+              ┌────────────────────────────────┐
+              │ Kubernetes API Server          │
+              │ Validates and stores the CR    │
+              └────────────────┬───────────────┘
+                               │ EC2Instance watch event
+                               ▼
+              ┌────────────────────────────────┐
+              │ EC2Instance Controller         │
+              │ Reconciles the resource        │
+              └────────────────┬───────────────┘
+                               │ Calls AWS through the SDK for Go
+                               ▼
+                        Reconcile action
+                          ├── Create
+                          │   Persist finalizer before RunInstances
+                          │   Wait for running, then record instance ID
+                          ├── Monitor
+                          │   Poll DescribeInstances for the recorded ID
+                          │   Update phase and public IP in CR status
+                          └── Delete
+                              Terminate the recorded instance and wait
+                              Remove finalizer to complete CR deletion
+```
+
 
 <br>
 
@@ -137,7 +123,6 @@ The `EC2Instance` controller provisioned an EC2 instance and synchronized its in
 
 Prometheus collected container CPU metrics from 20 workloads distributed across a three-node Kubernetes cluster.
 
-<!-- Add the memory screenshot here. -->
 
 <br>
 
