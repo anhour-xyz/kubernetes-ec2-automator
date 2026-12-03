@@ -80,6 +80,8 @@ Kubernetes EC2 Automator is an infrastructure operator built with Go and Kubebui
 
    - **ID recorded.** `checkEC2InstanceExists()` calls `DescribeInstances` using the stored ID. The controller writes phase or public IP changes to `status` and schedules another check after 30 seconds. If AWS reports the instance missing, the controller sets `phase: not-found` and keeps the ID.
 
+<br>
+
 ### Workload Controller
 
 - **Create** Uses `CreateOrUpdate` to configure an owned Deployment from `ManagedWorkload.spec`.
@@ -187,9 +189,13 @@ The AWS console shows the provisioned instance in the `Running` state. The contr
 
 ![Workload Healthy](./images/image-3.png)
 
+<br>
+
 2. How long might take a recovery took from observed to recover and become healthy ?
 
 ![Recovery for Pod1](./images/image-4.png)
+
+<br>
 
 3. What is the resource usage of these pods ?
 
